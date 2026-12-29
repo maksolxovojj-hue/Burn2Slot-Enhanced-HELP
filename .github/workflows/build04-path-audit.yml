@@ -12,13 +12,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Verify source and extract the pinned SDK
         shell: bash
         run: |
           set -euo pipefail
           base=0c94c57258a8f9da7cf028d0481db0483b156a8b
-          test "$(git rev-parse HEAD^)" = "$base"
+          git merge-base --is-ancestor "$base" HEAD
           test "$(git diff --name-only "$base" HEAD)" = .github/workflows/build04-path-audit.yml
           mkdir "$RUNNER_TEMP/build04-out" "$RUNNER_TEMP/build04-sdk"
           git archive --format=tar "$base" -- . ':!releases' ':!.github' > "$RUNNER_TEMP/build04-src.tar"
@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           docker pull --platform linux/amd64 debian:13-slim
           docker image inspect --format '{{json .RepoDigests}}' debian:13-slim >> "$RUNNER_TEMP/build04-out/provenance.txt"
-          docker run --rm --platform linux/amd64 \
+          docker run --rm -i --platform linux/amd64 \
             -v "$RUNNER_TEMP/build04-sdk:/opt/devkitpro:ro" \
             -v "$RUNNER_TEMP/build04-sdk:/opt/b2s-audit/alternate/devkitpro:ro" \
             -v "$RUNNER_TEMP/build04-src.tar:/source.tar:ro" \
@@ -113,6 +113,15 @@ jobs:
               raise SystemExit("Hypothesis not confirmed; inspect artifact")
           PY
           SH
+          # Docker exit status alone is not sufficient: all outputs must exist.
+          out="$RUNNER_TEMP/build04-out"
+          test -s "$out/comparison.txt"
+          for n in native_a native_b mapped_a mapped_b; do
+            test -s "$out/$n/Burn2Slot_Enhanced_v0.3.53.nds"
+            test -s "$out/$n/B2SE_SaveTest.gba"
+            test -s "$out/$n/build.log"
+            (cd "$out/$n"; sha256sum -c SHA256SUMS)
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
