@@ -23,3 +23,7 @@ sh tests/run_write_gates.sh
 sh tests/run_nor_strategy.sh
 sh tests/run_rom_snapshot.sh
 sh tests/run_write_source.sh
+
+# Validation branch only: exercise the new standalone test without changing the PR runner.
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iarm9/include arm9/source/diagnostics.cpp arm9/source/flasher.cpp arm9/source/save_test.cpp arm9/source/eeprom.cpp arm9/source/readback.cpp tests/test_readback_bounds.cpp -o "$build/test_readback_bounds"
+"$build/test_readback_bounds"
