@@ -44,3 +44,12 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iarm9/include \
     -Wl,--wrap=stat,--wrap=open,--wrap=write,--wrap=fsync,--wrap=read,--wrap=close,--wrap=opendir,--wrap=readdir,--wrap=closedir -o "$build/restart"
 "$build/restart" "$build/files" >"$build/events"
 python3 -B tests/test_sd_restart.py "$build/files" "$build/events"
+
+# Validation branch only: capture the known failing strict contract, then verify exact reproduction.
+set +e
+python3 -B tests/test_intake_receipts.py --fixtures "$build/files"
+strict_rc=$?
+set -e
+echo "strict exit=$strict_rc"
+[ "$strict_rc" -eq 1 ]
+python3 -B tests/test_intake_receipts.py --fixtures "$build/files" --reproduce
