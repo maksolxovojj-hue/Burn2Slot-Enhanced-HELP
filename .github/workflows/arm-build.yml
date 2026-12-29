@@ -2,7 +2,7 @@ name: B2S ARM
 on:
   workflow_dispatch:
   push:
-    branches: ['**']
+    branches: ['master']
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:

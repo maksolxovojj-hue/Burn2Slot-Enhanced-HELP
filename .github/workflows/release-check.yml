@@ -1,5 +1,7 @@
 name: B2S RELEASE
 on:
+  push:
+    branches: [b2s/ci-01-release-smoke]
   workflow_dispatch:
     inputs:
       source_sha256:
