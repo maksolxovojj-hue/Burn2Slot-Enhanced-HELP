@@ -1,0 +1,122 @@
+name: B2S BUILD-04 path audit (fork only)
+on:
+  push:
+    branches: [b2s/build-04-path-audit]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify source and extract the pinned SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=0c94c57258a8f9da7cf028d0481db0483b156a8b
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = .github/workflows/build04-path-audit.yml
+          mkdir "$RUNNER_TEMP/build04-out" "$RUNNER_TEMP/build04-sdk"
+          git archive --format=tar "$base" -- . ':!releases' ':!.github' > "$RUNNER_TEMP/build04-src.tar"
+          {
+            echo "source commit $base"
+            echo "experiment commit $(git rev-parse HEAD)"
+            sha256sum "$RUNNER_TEMP/build04-src.tar"
+          } > "$RUNNER_TEMP/build04-out/provenance.txt"
+          image=devkitpro/devkitarm@sha256:15b79ce75822c289538d8153da5fa7aafe5e6adc32ad8a575a197beca0f0761b
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect --format '{{json .RepoDigests}}' "$image" >> "$RUNNER_TEMP/build04-out/provenance.txt"
+          cid=$(docker create --platform linux/amd64 "$image" /bin/true)
+          trap 'docker rm -v "$cid" >/dev/null' EXIT
+          docker cp "$cid:/opt/devkitpro/." - | tar -xf - --no-same-owner --exclude=pacman -C "$RUNNER_TEMP/build04-sdk"
+          test -x "$RUNNER_TEMP/build04-sdk/devkitARM/bin/arm-none-eabi-gcc"
+      - name: Four clean builds, same Debian container and SDK bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 debian:13-slim
+          docker image inspect --format '{{json .RepoDigests}}' debian:13-slim >> "$RUNNER_TEMP/build04-out/provenance.txt"
+          docker run --rm --platform linux/amd64 \
+            -v "$RUNNER_TEMP/build04-sdk:/opt/devkitpro:ro" \
+            -v "$RUNNER_TEMP/build04-sdk:/opt/b2s-audit/alternate/devkitpro:ro" \
+            -v "$RUNNER_TEMP/build04-src.tar:/source.tar:ro" \
+            -v "$RUNNER_TEMP/build04-out:/out" \
+            debian:13-slim bash -euo pipefail -s <<'SH'
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends g++ make python3 ca-certificates unzip
+          export LC_ALL=C
+          basepath=$PATH
+          cat /etc/os-release >> /out/provenance.txt
+          g++ --version >> /out/provenance.txt
+          # The *same* host directory is mounted at both paths, read-only.
+          sha256sum /opt/devkitpro/libnds/lib/libfat.a /opt/b2s-audit/alternate/devkitpro/libnds/lib/libfat.a >> /out/provenance.txt
+          build() {
+            name=$1
+            export DEVKITPRO=$2
+            export DEVKITARM="$DEVKITPRO/devkitARM"
+            export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$basepath"
+            export EXTRA_CXXFLAGS="$3"
+            mkdir "/out/$name"
+            # Same source absolute path in every experiment, clean extraction each time.
+            cd /tmp
+            rm -rf /tmp/b2s-build04-src
+            mkdir /tmp/b2s-build04-src
+            cd /tmp/b2s-build04-src
+            tar -xf /source.tar
+            {
+              echo "SDK=$DEVKITPRO EXTRA_CXXFLAGS=$EXTRA_CXXFLAGS"
+              arm-none-eabi-g++ --version
+              sh tests/check_ui_syntax.sh
+              make -C gba_test -j4
+              python3 -B tests/check_artifacts.py Burn2Slot_Enhanced_v0.3.53.nds gba_test/B2SE_SaveTest.gba --version 0.3.53 --gba-sha256 11717e2c049d1b7a88c01bfd28001952c9cc6be770d717eeef657536b02f91e4
+              python3 -B tests/check_sd_sdk.py Burn2Slot_Enhanced_v0.3.53.elf "$DEVKITPRO/libnds/lib/libfat.a"
+              cp Burn2Slot_Enhanced_v0.3.53.nds gba_test/B2SE_SaveTest.gba "/out/$name/"
+              (cd "/out/$name"; sha256sum *.nds *.gba > SHA256SUMS; cat SHA256SUMS)
+            } > "/out/$name/build.log" 2>&1
+            tail -8 "/out/$name/build.log"
+          }
+          a=/opt/devkitpro
+          b=/opt/b2s-audit/alternate/devkitpro
+          build native_a "$a" ""
+          build native_b "$b" ""
+          build mapped_a "$a" "-fmacro-prefix-map=$a=$a"
+          build mapped_b "$b" "-fmacro-prefix-map=$b=$a"
+          python3 - <<'PY' | tee /out/comparison.txt
+          import hashlib, pathlib, struct
+          names = ("native_a", "native_b", "mapped_a", "mapped_b")
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          parts = {}
+          for name in names:
+              p = pathlib.Path("/out") / name
+              nds = (p / "Burn2Slot_Enhanced_v0.3.53.nds").read_bytes()
+              gba = (p / "B2SE_SaveTest.gba").read_bytes()
+              print(name, "NDS", len(nds), sha(nds), "GBA", sha(gba))
+              for label, off in (("ARM9", 0x20), ("ARM7", 0x30)):
+                  start, entry, ram, size = struct.unpack_from("<4I", nds, off)
+                  print(" ", label, hex(start), size, sha(nds[start:start+size]))
+              idx = nds.index(b"background.h")
+              start = nds.rfind(b"\0", 0, idx) + 1
+              end = nds.index(b"\0", idx)
+              print(" ", "embedded path", nds[start:end].decode("ascii"))
+              parts[name] = nds, gba
+          a, b, ma, mb = (parts[n] for n in names)
+          print("native SDK paths produce different NDS:", a[0] != b[0])
+          print("mapped A equals native A:", ma[0] == a[0])
+          print("mapped B equals mapped A:", mb[0] == ma[0])
+          print("GBA identical in all four:", len({p[1] for p in parts.values()}) == 1)
+          print("native A equals prior CI-01:", sha(a[0]) == "a2167f386566d9489ba3317dd37f839812468d30594102399d8a4bb7f1ccb6dc")
+          if not (a[0] != b[0] and ma[0] == mb[0] == a[0] and len({p[1] for p in parts.values()}) == 1):
+              raise SystemExit("Hypothesis not confirmed; inspect artifact")
+          PY
+          SH
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: b2s-build04-path-audit-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/build04-out/
